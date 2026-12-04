@@ -62,15 +62,16 @@ public class R2dbcConnectionFactoryBean {
      * Method that exposes the {@link ConnectionFactory}.
      *
      * <p>In development mode the connection factory, a connection pool with an {@code r2dbc:pool:} URL, is retained
-     * across restarts of the application and released when configuration under {@value BasicR2dbcProperties#PREFIX}
-     * changes. Outside development mode {@link Retain} has no effect.</p>
+     * across restarts of the application and released when the configuration of its own data source, under
+     * {@value BasicR2dbcProperties#PREFIX}{@code .<name>}, changes: the other data sources keep their pools. Outside
+     * development mode {@link Retain} has no effect.</p>
      *
      * @param options the options
      * @return The connection factory
      */
     @EachBean(ConnectionFactoryOptions.class)
     @Context
-    @Retain(invalidatedBy = BasicR2dbcProperties.PREFIX)
+    @Retain
     protected ConnectionFactory connectionFactory(ConnectionFactoryOptions options) {
         return ConnectionFactories.get(options);
     }

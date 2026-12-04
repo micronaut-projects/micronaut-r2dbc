@@ -18,6 +18,7 @@ package io.micronaut.r2dbc.dev;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.dev.tck.ReloadHarness;
 import io.micronaut.dev.tck.ReloadTck;
+import io.micronaut.inject.qualifiers.Qualifiers;
 import io.r2dbc.pool.ConnectionPool;
 import io.r2dbc.spi.Connection;
 import io.r2dbc.spi.ConnectionFactory;
@@ -40,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
  * which restarts the application on a change. The connection factory is declared retainable, so the next generation
  * is served the same pool, still open, with no {@code micronaut.dev.retain} entry, and the first generation is
  * collected: neither the pool nor what it was created from holds anything of the context that created it.
- * Configuration under {@code r2dbc.datasources} releases the pool.
+ * A change to the configuration of a data source, under {@code r2dbc.datasources.<name>}, releases its pool only.
  */
 class R2dbcPoolRestartRetentionTest {
 
@@ -108,6 +109,61 @@ class R2dbcPoolRestartRetentionTest {
         }
     }
 
+    @Test
+    void aConfigurationChangeAloneReplacesThePool() {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            String url = "r2dbc:pool:h2:mem:///" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1";
+            database(harness, url);
+            greeter(harness, "one");
+            harness.start();
+            ConnectionPool first = pool(harness.context());
+
+            // only the application properties change
+            harness.resource("application.properties", """
+                r2dbc.datasources.default.url=%s
+                r2dbc.datasources.default.options.max-size=3
+                """.formatted(url));
+            ApplicationContext context = harness.reload();
+
+            ConnectionPool second = pool(context);
+            assertNotSame(first, second);
+            assertEquals("3", String.valueOf(context.getBean(io.r2dbc.spi.ConnectionFactoryOptions.class)
+                .getValue(io.r2dbc.spi.Option.valueOf("maxSize"))));
+            assertEquals(1L, count(second, "SELECT 1"));
+        }
+    }
+
+    @Test
+    void aChangeToOneDataSourceReleasesOnlyItsPool() {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            String defaultUrl = "r2dbc:pool:h2:mem:///" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1";
+            String reportingUrl = "r2dbc:pool:h2:mem:///" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1";
+            database(harness, defaultUrl);
+            harness.property("r2dbc.datasources.reporting.url", reportingUrl);
+            greeter(harness, "one");
+            harness.start();
+            ConnectionPool defaultPool = pool(harness.context());
+            ConnectionPool reportingPool = pool(harness.context(), "reporting");
+
+            harness.resource("application.properties", """
+                r2dbc.datasources.default.url=%s
+                r2dbc.datasources.reporting.url=%s
+                r2dbc.datasources.reporting.options.max-size=3
+                """.formatted(defaultUrl, reportingUrl));
+            greeter(harness, "two");
+            harness.reload();
+            assertEquals(2, harness.generation());
+
+            assertSame(defaultPool, pool(harness.context()), "the pool of the unchanged data source is retained");
+            assertFalse(defaultPool.isDisposed());
+            ConnectionPool reporting = pool(harness.context(), "reporting");
+            assertNotSame(reportingPool, reporting);
+            assertEquals("3", String.valueOf(harness.context().getBean(io.r2dbc.spi.ConnectionFactoryOptions.class, Qualifiers.byName("reporting"))
+                .getValue(io.r2dbc.spi.Option.valueOf("maxSize"))));
+            ReloadTck.assertRetiredGenerationsCollected(harness);
+        }
+    }
+
     private static void database(ReloadHarness harness, String url) {
         harness.property("r2dbc.datasources.default.url", url);
     }
@@ -133,6 +189,10 @@ class R2dbcPoolRestartRetentionTest {
 
     private static ConnectionPool pool(ApplicationContext context) {
         return (ConnectionPool) context.getBean(ConnectionFactory.class);
+    }
+
+    private static ConnectionPool pool(ApplicationContext context, String name) {
+        return (ConnectionPool) context.getBean(ConnectionFactory.class, Qualifiers.byName(name));
     }
 
     private static void execute(ConnectionFactory connectionFactory, String sql) {
