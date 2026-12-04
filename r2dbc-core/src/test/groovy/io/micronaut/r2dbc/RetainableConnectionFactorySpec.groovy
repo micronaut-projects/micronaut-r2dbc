@@ -31,7 +31,8 @@ class RetainableConnectionFactorySpec extends Specification {
 
         then:
         factories.size() == 2
-        factories.every { it.stringValues(Retain, "invalidatedBy") == ["r2dbc.datasources"] as String[] }
+        // released by the configuration of their own data source, which their closure holds, not by every data source
+        factories.every { it.hasDeclaredAnnotation(Retain) && it.stringValues(Retain, "invalidatedBy").length == 0 }
         closure.size() == 9
         closure.every { BeanDefinition<?> definition ->
             !definition.isProxy() && definition.requiredComponents.every { Class<?> type ->
