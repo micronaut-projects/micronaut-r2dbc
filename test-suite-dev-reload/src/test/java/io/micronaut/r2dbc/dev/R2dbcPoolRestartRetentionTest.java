@@ -104,6 +104,7 @@ class R2dbcPoolRestartRetentionTest {
             assertNotSame(first, second);
             assertEquals("3", String.valueOf(harness.context().getBean(io.r2dbc.spi.ConnectionFactoryOptions.class)
                 .getValue(io.r2dbc.spi.Option.valueOf("maxSize"))));
+            assertEquals(3, maxAllocatedSize(second), "the new pool allocates up to the new max-size");
             assertEquals(0L, count(second, "SELECT COUNT(*) FROM RELEASED"), "the new pool connects to the same database");
             ReloadTck.assertRetiredGenerationsCollected(harness);
         }
@@ -129,6 +130,7 @@ class R2dbcPoolRestartRetentionTest {
             assertNotSame(first, second);
             assertEquals("3", String.valueOf(context.getBean(io.r2dbc.spi.ConnectionFactoryOptions.class)
                 .getValue(io.r2dbc.spi.Option.valueOf("maxSize"))));
+            assertEquals(3, maxAllocatedSize(second), "the new pool allocates up to the new max-size");
             assertEquals(1L, count(second, "SELECT 1"));
         }
     }
@@ -160,6 +162,7 @@ class R2dbcPoolRestartRetentionTest {
             assertNotSame(reportingPool, reporting);
             assertEquals("3", String.valueOf(harness.context().getBean(io.r2dbc.spi.ConnectionFactoryOptions.class, Qualifiers.byName("reporting"))
                 .getValue(io.r2dbc.spi.Option.valueOf("maxSize"))));
+            assertEquals(3, maxAllocatedSize(reporting), "the new pool allocates up to the new max-size");
             ReloadTck.assertRetiredGenerationsCollected(harness);
         }
     }
@@ -193,6 +196,10 @@ class R2dbcPoolRestartRetentionTest {
 
     private static ConnectionPool pool(ApplicationContext context, String name) {
         return (ConnectionPool) context.getBean(ConnectionFactory.class, Qualifiers.byName(name));
+    }
+
+    private static int maxAllocatedSize(ConnectionPool pool) {
+        return pool.getMetrics().orElseThrow().getMaxAllocatedSize();
     }
 
     private static void execute(ConnectionFactory connectionFactory, String sql) {
