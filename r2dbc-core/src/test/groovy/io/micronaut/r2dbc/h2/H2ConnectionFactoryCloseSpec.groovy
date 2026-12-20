@@ -1,6 +1,7 @@
 package io.micronaut.r2dbc.h2
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.BeanContext
 import io.micronaut.context.annotation.Context
 import io.micronaut.context.annotation.EachBean
 import io.micronaut.context.annotation.Factory
@@ -33,6 +34,7 @@ import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 class H2ConnectionFactoryCloseSpec extends Specification {
 
@@ -427,6 +429,134 @@ class H2ConnectionFactoryCloseSpec extends Specification {
         pool.isDisposed()
     }
 
+    void 'destroying a decorated data source bean closes its pool and leaves a decorated second bean of its definition open'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'spec.name': 'H2ConnectionFactoryCloseSpec.wrapping',
+                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb23'
+        )
+        ClosingDecorator first = (ClosingDecorator) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+        ClosingDecorator second = (ClosingDecorator) context.createBean(ConnectionFactory, Qualifiers.byName('default'))
+        ConnectionPool firstPool = (ConnectionPool) first.delegate
+        ConnectionPool secondPool = (ConnectionPool) second.delegate
+
+        expect:
+        !(first instanceof Wrapped)
+        !firstPool.is(secondPool)
+
+        when:
+        context.destroyBean(first)
+
+        then:
+        firstPool.isDisposed()
+        !secondPool.isDisposed()
+
+        when:
+        useConnection(secondPool)
+
+        then: 'the second pool still serves connections'
+        noExceptionThrown()
+
+        cleanup:
+        secondPool?.dispose()
+        context?.close()
+    }
+
+    void 'destroying a shared pool returned for the data source leaves the pool of a later bean of its definition open'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'spec.name': 'H2ConnectionFactoryCloseSpec.sharedThenDelegating',
+                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb24'
+        )
+        ConnectionFactory singleton = context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+        ConnectionPool second = (ConnectionPool) context.createBean(ConnectionFactory, Qualifiers.byName('default'))
+
+        expect:
+        singleton.is(SharedPoolConnectionFactoryBean.SHARED_POOL)
+        !second.is(singleton)
+
+        when:
+        context.destroyBean(singleton)
+
+        then:
+        !second.isDisposed()
+        !SharedPoolConnectionFactoryBean.SHARED_POOL.isDisposed()
+
+        when:
+        useConnection(second)
+
+        then: 'the second pool still serves connections'
+        noExceptionThrown()
+
+        cleanup:
+        second?.dispose()
+        context?.close()
+    }
+
+    void 'a pool that the caller of createBean disposes is not retained while the context runs'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb25'
+        )
+        Object closer = context.getBean(Class.forName('io.micronaut.r2dbc.ConnectionFactoryCloser'))
+        ConnectionPool second = (ConnectionPool) context.createBean(ConnectionFactory, Qualifiers.byName('default'))
+
+        expect:
+        claimed(closer, second)
+
+        when:
+        second.dispose()
+        ConnectionPool third = (ConnectionPool) context.createBean(ConnectionFactory, Qualifiers.byName('default'))
+
+        then:
+        !claimed(closer, second)
+        claimed(closer, third)
+
+        cleanup:
+        third?.dispose()
+        context?.close()
+    }
+
+    void 'destroying a decorated data source bean whose listener creates another bean of its definition closes only its own pool'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'spec.name': 'H2ConnectionFactoryCloseSpec.nested',
+                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb26'
+        )
+        NestingListener listener = context.getBean(NestingListener)
+        ClosingDecorator outer = (ClosingDecorator) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+        ConnectionPool outerPool = (ConnectionPool) outer.delegate
+        ConnectionPool nested = (ConnectionPool) listener.nested
+
+        expect:
+        nested != null
+        !nested.is(outerPool)
+
+        when:
+        context.destroyBean(outer)
+
+        then:
+        outerPool.isDisposed()
+        !nested.isDisposed()
+
+        when:
+        useConnection(nested)
+
+        then: 'the nested pool still serves connections'
+        noExceptionThrown()
+
+        cleanup:
+        nested?.dispose()
+        context?.close()
+    }
+
+    private static boolean claimed(Object closer, ConnectionFactory connectionFactory) {
+        List claims = (List) closer.@claims
+        synchronized (claims) {
+            claims.any { it.@connectionFactory.is(connectionFactory) }
+        }
+    }
+
     def cleanupSpec() {
         SharedPoolConnectionFactoryBean.SHARED_POOL.dispose()
     }
@@ -531,6 +661,21 @@ class H2ConnectionFactoryCloseSpec extends Specification {
     }
 
     @Factory
+    @Requires(property = 'spec.name', value = 'H2ConnectionFactoryCloseSpec.sharedThenDelegating')
+    static class SharedThenDelegatingConnectionFactoryBean extends ReplacingConnectionFactoryBean {
+
+        private final AtomicInteger created = new AtomicInteger()
+
+        @Override
+        @EachBean(ConnectionFactoryOptions)
+        @Context
+        @Replaces(value = ConnectionFactory, factory = R2dbcConnectionFactoryBean)
+        protected ConnectionFactory connectionFactory(ConnectionFactoryOptions options) {
+            created.getAndIncrement() == 0 ? SharedPoolConnectionFactoryBean.SHARED_POOL : super.connectionFactory(options)
+        }
+    }
+
+    @Factory
     @Requires(property = 'spec.name', value = 'H2ConnectionFactoryCloseSpec.alias')
     static class AliasFactory {
 
@@ -538,6 +683,33 @@ class H2ConnectionFactoryCloseSpec extends Specification {
         @Named('alias')
         ConnectionFactory alias(@Named('default') ConnectionFactory pool) {
             pool
+        }
+    }
+
+    @Singleton
+    @Requires(property = 'spec.name', value = 'H2ConnectionFactoryCloseSpec.nested')
+    static class NestingListener implements BeanCreatedEventListener<ConnectionFactory> {
+
+        private final BeanContext beanContext
+        private boolean nesting
+        volatile ConnectionFactory nested
+
+        NestingListener(BeanContext beanContext) {
+            this.beanContext = beanContext
+        }
+
+        @Override
+        ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
+            if (nesting) {
+                return event.bean
+            }
+            nesting = true
+            try {
+                nested = beanContext.createBean(ConnectionFactory, Qualifiers.byName('default'))
+            } finally {
+                nesting = false
+            }
+            new ClosingDecorator(event.bean)
         }
     }
 
