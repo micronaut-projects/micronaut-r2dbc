@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.Iterator;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * Closes the {@link ConnectionFactory} beans that {@link R2dbcConnectionFactoryBean} creates when they are destroyed,
@@ -61,11 +62,12 @@ import java.util.List;
  * alias of the same pool, or another instance of the same definition, closes nothing of this one.</p>
  *
  * <p>A connection factory that no destroyed bean is matched with, for example because a listener with the same order
- * as the recorder replaced its bean after it, because its creation failed in a later listener, or because a listener
- * caught the failure of a nested creation of the same definition and returned a decorator that does not unwrap, is
- * closed when this context stops. A claim whose connection factory is already disposed, for example by the caller of
- * {@code createBean}, is dropped the next time a connection factory is created or destroyed in this context, so such
- * claims do not build up while it runs.</p>
+ * as the recorder replaced its bean after it, or because its creation failed in a later listener, is closed when this
+ * context stops. A claim holds a connection factory that cannot be closed, such as a plain driver connection factory,
+ * and the bean it is linked to only weakly, so they are collected once nothing else holds them, as a decorator of the
+ * connection factory would. A claim whose connection factory is collected, or already disposed, for example by the
+ * caller of {@code createBean}, with nothing else to close, is dropped the next time a connection factory is created or
+ * destroyed in this context. Such claims do not build up while it runs.</p>
  *
  * @author graemerocher
  * @since 7.2.1
@@ -94,8 +96,10 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
 
     /**
      * The connection factory beans being created on the current thread, innermost last, with their claims if the
-     * module created them. An entry whose creation failed in a later listener is left behind, but it is never the
-     * innermost entry of its definition once another bean of that definition is created.
+     * module created them, and the depth of the stack their bean created listeners are called at. An entry whose
+     * creation failed in a later listener is left behind, but it is never linked: a creation that settles is linked to
+     * the innermost entry of its definition at its own depth, which a nested creation that failed is deeper than, and
+     * an earlier one that failed is older than.
      */
     private final ThreadLocal<Deque<Creation>> creating = new ThreadLocal<>();
 
@@ -113,7 +117,7 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
         if (CreatedConnectionFactories.remove(connectionFactory)) {
             claim = new Claim(definition, connectionFactory);
             synchronized (claims) {
-                dropDisposed();
+                dropFinished();
                 claims.add(claim);
             }
         }
@@ -123,8 +127,18 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
             creating.set(pending);
         }
         pending.removeIf(Creation::isStale);
-        pending.addLast(new Creation(definition, claim));
+        pending.addLast(new Creation(definition, claim, stackDepth()));
         return connectionFactory;
+    }
+
+    /**
+     * The depth of the stack of the current thread. The bean created listeners of a bean are all called from the same
+     * frame, so they see the same depth in their {@code onCreated} methods.
+     *
+     * @return The depth
+     */
+    static long stackDepth() {
+        return StackWalker.getInstance().walk(Stream::count);
     }
 
     /**
@@ -132,36 +146,43 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
      * listeners settled on.
      *
      * @param event The event, after the other listeners
+     * @param depth The depth of the stack in the {@code onCreated} method of the listener that calls this
      */
-    void settled(BeanCreatedEvent<ConnectionFactory> event) {
+    void settled(BeanCreatedEvent<ConnectionFactory> event, long depth) {
         Deque<Creation> pending = creating.get();
         if (pending == null) {
             return;
         }
         BeanDefinition<?> definition = event.getBeanDefinition();
         ConnectionFactory bean = event.getBean();
-        Creation match = null;
-        for (Iterator<Creation> innermost = pending.descendingIterator(); innermost.hasNext(); ) {
-            Creation creation = innermost.next();
+        Creation wrapped = null;
+        Creation atDepth = null;
+        Creation innermost = null;
+        for (Iterator<Creation> i = pending.descendingIterator(); i.hasNext(); ) {
+            Creation creation = i.next();
             if (creation.isOf(definition)) {
                 Claim claim = creation.claim();
-                if (claim != null && (claim.connectionFactory == bean || unwrapsTo(bean, claim.connectionFactory))) {
+                ConnectionFactory created = claim != null ? claim.created() : null;
+                if (created != null && (created == bean || unwrapsTo(bean, created))) {
                     // the bean is or wraps the connection factory of this creation
-                    match = creation;
+                    wrapped = creation;
                     break;
                 }
-                if (match == null) {
-                    // a decorator that does not unwrap belongs to the innermost creation of its definition, unless a
-                    // nested creation of that definition failed in a later listener and the failure was caught
-                    match = creation;
+                if (atDepth == null && creation.depth == depth) {
+                    // the creation whose listeners are being called, rather than a nested one that failed
+                    atDepth = creation;
+                }
+                if (innermost == null) {
+                    innermost = creation;
                 }
             }
         }
+        Creation match = wrapped != null ? wrapped : atDepth != null ? atDepth : innermost;
         if (match != null) {
             pending.remove(match);
             Claim claim = match.claim();
             if (claim != null) {
-                claim.bean = bean;
+                claim.settle(bean);
             }
         }
         if (pending.isEmpty()) {
@@ -173,8 +194,8 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
     public ConnectionFactory onPreDestroy(BeanPreDestroyEvent<ConnectionFactory> event) {
         ConnectionFactory bean = event.getBean();
         Claim claim = take(bean, event.getBeanDefinition());
-        if (claim != null) {
-            ConnectionFactory created = claim.connectionFactory;
+        ConnectionFactory created = claim != null ? claim.created() : null;
+        if (created != null) {
             if (bean != created && unwrapsTo(bean, created)) {
                 // a decorator of the connection factory the module created
                 close(bean);
@@ -196,7 +217,10 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
         }
         for (Claim claim : unmatched) {
             claim.taken = true;
-            close(claim.connectionFactory);
+            ConnectionFactory created = claim.created();
+            if (created != null) {
+                close(created);
+            }
         }
     }
 
@@ -209,7 +233,7 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
      */
     private @Nullable Claim take(ConnectionFactory bean, BeanDefinition<?> definition) {
         synchronized (claims) {
-            dropDisposed();
+            dropFinished();
             for (Iterator<Claim> i = claims.iterator(); i.hasNext(); ) {
                 Claim claim = i.next();
                 if (claim.definition.equals(definition) && claim.isOf(bean)) {
@@ -223,27 +247,30 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
     }
 
     /**
-     * Drops the claims that nothing is left to close for: the connection factory is already disposed, such as by the
-     * caller of {@code createBean}, and its bean is not an open decorator that unwraps to it.
+     * Drops the claims there is nothing left to close for: their connection factory is collected, or already disposed,
+     * such as by the caller of {@code createBean}, and their bean is not an open decorator of it.
      */
-    private void dropDisposed() {
+    private void dropFinished() {
         for (Iterator<Claim> i = claims.iterator(); i.hasNext(); ) {
             Claim claim = i.next();
-            if (isDisposed(claim.connectionFactory)) {
-                ConnectionFactory linked = claim.bean;
-                if (linked == null
-                    || linked == claim.connectionFactory
-                    || isDisposed(linked)
-                    || !unwrapsTo(linked, claim.connectionFactory)) {
-                    i.remove();
-                    claim.taken = true;
-                }
+            ConnectionFactory created = claim.created();
+            if (created == null
+                || created instanceof Disposable disposable && disposable.isDisposed() && !claim.closesBean(created)) {
+                i.remove();
+                claim.taken = true;
             }
         }
     }
 
-    private static boolean isDisposed(ConnectionFactory connectionFactory) {
-        return connectionFactory instanceof Disposable disposable && disposable.isDisposed();
+    /**
+     * @param connectionFactory A connection factory
+     * @return Whether closing it would do something: it is closeable, and not disposed if it can tell
+     */
+    private static boolean isOpen(ConnectionFactory connectionFactory) {
+        if (connectionFactory instanceof Disposable disposable) {
+            return !disposable.isDisposed();
+        }
+        return connectionFactory instanceof Closeable;
     }
 
     /**
@@ -291,18 +318,49 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
 
     /**
      * A connection factory the module created, the definition of the bean it was created for, and the bean instance
-     * the bean created listeners settled on, once they have.
+     * the bean created listeners settled on, once they have. The connection factory is held strongly only if closing it
+     * would do something, and the bean only weakly: whatever destroys the bean holds it.
      */
     private static final class Claim {
 
         private final BeanDefinition<?> definition;
-        private final ConnectionFactory connectionFactory;
-        private volatile @Nullable ConnectionFactory bean;
+        private final @Nullable ConnectionFactory closeable;
+        private final WeakReference<ConnectionFactory> connectionFactory;
+        private volatile @Nullable WeakReference<ConnectionFactory> bean;
         private volatile boolean taken;
 
         Claim(BeanDefinition<?> definition, ConnectionFactory connectionFactory) {
             this.definition = definition;
-            this.connectionFactory = connectionFactory;
+            this.closeable = isOpen(connectionFactory) ? connectionFactory : null;
+            this.connectionFactory = new WeakReference<>(connectionFactory);
+        }
+
+        /**
+         * @return The connection factory the module created, unless it was not closeable and is collected
+         */
+        @Nullable ConnectionFactory created() {
+            return closeable != null ? closeable : connectionFactory.get();
+        }
+
+        /**
+         * @param settled The bean instance the bean created listeners settled on
+         */
+        void settle(ConnectionFactory settled) {
+            bean = new WeakReference<>(settled);
+        }
+
+        private @Nullable ConnectionFactory linked() {
+            WeakReference<ConnectionFactory> settled = bean;
+            return settled != null ? settled.get() : null;
+        }
+
+        /**
+         * @param created The connection factory of this claim
+         * @return Whether its bean is an open decorator of it, which destroying the bean closes
+         */
+        boolean closesBean(ConnectionFactory created) {
+            ConnectionFactory linked = linked();
+            return linked != null && linked != created && isOpen(linked) && unwrapsTo(linked, created);
         }
 
         /**
@@ -310,11 +368,12 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
          * @return Whether it is the bean of this claim
          */
         boolean isOf(ConnectionFactory candidate) {
-            ConnectionFactory linked = bean;
+            ConnectionFactory linked = linked();
             if (linked != null && (candidate == linked || unwrapsTo(candidate, linked))) {
                 return true;
             }
-            return candidate == connectionFactory || unwrapsTo(candidate, connectionFactory);
+            ConnectionFactory created = created();
+            return created != null && (candidate == created || unwrapsTo(candidate, created));
         }
     }
 
@@ -326,10 +385,12 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
 
         private final WeakReference<BeanDefinition<?>> definition;
         private final @Nullable WeakReference<Claim> claim;
+        private final long depth;
 
-        Creation(BeanDefinition<?> definition, @Nullable Claim claim) {
+        Creation(BeanDefinition<?> definition, @Nullable Claim claim, long depth) {
             this.definition = new WeakReference<>(definition);
             this.claim = claim != null ? new WeakReference<>(claim) : null;
+            this.depth = depth;
         }
 
         boolean isOf(BeanDefinition<?> candidate) {

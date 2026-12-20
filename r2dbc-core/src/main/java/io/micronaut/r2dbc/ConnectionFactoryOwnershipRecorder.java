@@ -50,7 +50,8 @@ final class ConnectionFactoryOwnershipRecorder implements BeanCreatedEventListen
 
     @Override
     public ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
-        closer.settled(event);
+        // measured here, in onCreated, where the closer measures it for the same bean
+        closer.settled(event, ConnectionFactoryCloser.stackDepth());
         return event.getBean();
     }
 }

@@ -550,10 +550,88 @@ class H2ConnectionFactoryCloseSpec extends Specification {
         context?.close()
     }
 
+    void 'an unpooled connection factory from createBean is not retained while the context runs'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'r2dbc.datasources.default.url': 'r2dbc:h2:mem:///closedb27'
+        )
+        Object closer = context.getBean(Class.forName('io.micronaut.r2dbc.ConnectionFactoryCloser'))
+        ConnectionFactory singleton = context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+        ConnectionFactory second = context.createBean(ConnectionFactory, Qualifiers.byName('default'))
+
+        expect:
+        !(second instanceof Closeable)
+        !(second instanceof Disposable)
+        !second.is(singleton)
+        !retained(closer, singleton)
+        !retained(closer, second)
+
+        cleanup:
+        context?.close()
+    }
+
+    void 'a closeable decorator of an unpooled connection factory that a listener after every other returns is closed'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'spec.name': 'H2ConnectionFactoryCloseSpec.lateUnwrapping',
+                'r2dbc.datasources.default.url': 'r2dbc:h2:mem:///closedb29'
+        )
+        UnwrappingClosingDecorator decorator = (UnwrappingClosingDecorator) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+
+        expect:
+        !(decorator.delegate instanceof Closeable)
+
+        when:
+        System.gc()
+        context.close()
+
+        then:
+        decorator.closed
+    }
+
+    void 'destroying a decorated data source bean whose listener caught a failed nested creation closes its own pool'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'spec.name': 'H2ConnectionFactoryCloseSpec.nestedFailing',
+                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb28'
+        )
+        NestedFailingListener listener = context.getBean(NestedFailingListener)
+        ClosingDecorator outer = (ClosingDecorator) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+        ConnectionPool outerPool = (ConnectionPool) outer.delegate
+        ConnectionPool failed = (ConnectionPool) listener.failed
+
+        expect:
+        failed != null
+        !failed.is(outerPool)
+
+        when:
+        context.destroyBean(outer)
+
+        then: 'its own pool is closed before the context stops'
+        outerPool.isDisposed()
+
+        when:
+        context.close()
+
+        then:
+        failed.isDisposed()
+
+        cleanup:
+        context?.close()
+    }
+
     private static boolean claimed(Object closer, ConnectionFactory connectionFactory) {
         List claims = (List) closer.@claims
         synchronized (claims) {
-            claims.any { it.@connectionFactory.is(connectionFactory) }
+            claims.any { it.created().is(connectionFactory) }
+        }
+    }
+
+    private static boolean retained(Object closer, ConnectionFactory connectionFactory) {
+        List claims = (List) closer.@claims
+        synchronized (claims) {
+            // a claim holds its bean only weakly, so only a closeable connection factory is held strongly
+            claims.any { it.@closeable.is(connectionFactory) }
         }
     }
 
@@ -710,6 +788,51 @@ class H2ConnectionFactoryCloseSpec extends Specification {
                 nesting = false
             }
             new ClosingDecorator(event.bean)
+        }
+    }
+
+    @Singleton
+    @Requires(property = 'spec.name', value = 'H2ConnectionFactoryCloseSpec.nestedFailing')
+    static class NestedFailingListener implements BeanCreatedEventListener<ConnectionFactory> {
+
+        private final BeanContext beanContext
+        private boolean nesting
+        volatile ConnectionFactory failed
+
+        NestedFailingListener(BeanContext beanContext) {
+            this.beanContext = beanContext
+        }
+
+        @Override
+        ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
+            if (nesting) {
+                failed = event.bean
+                throw new IllegalStateException('the nested creation fails after its pool is created')
+            }
+            nesting = true
+            try {
+                beanContext.createBean(ConnectionFactory, Qualifiers.byName('default'))
+            } catch (RuntimeException ignored) {
+                // the outer creation carries on
+            } finally {
+                nesting = false
+            }
+            new ClosingDecorator(event.bean)
+        }
+    }
+
+    @Singleton
+    @Requires(property = 'spec.name', value = 'H2ConnectionFactoryCloseSpec.lateUnwrapping')
+    static class LateUnwrappingListener implements BeanCreatedEventListener<ConnectionFactory>, Ordered {
+
+        @Override
+        int getOrder() {
+            LOWEST_PRECEDENCE
+        }
+
+        @Override
+        ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
+            new UnwrappingClosingDecorator(event.bean)
         }
     }
 
