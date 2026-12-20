@@ -51,17 +51,6 @@ final class WeakIdentityMap<K, V> {
     }
 
     /**
-     * Returns the value of a key.
-     *
-     * @param key The key
-     * @return Its value, if any
-     */
-    synchronized @Nullable V get(K key) {
-        expunge();
-        return entries.get(new Key<>(key, null));
-    }
-
-    /**
      * Removes the value of a key.
      *
      * @param key The key

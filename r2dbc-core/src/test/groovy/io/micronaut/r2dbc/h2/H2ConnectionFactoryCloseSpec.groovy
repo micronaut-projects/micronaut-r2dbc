@@ -9,6 +9,8 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.context.annotation.Value
 import io.micronaut.context.event.BeanCreatedEvent
 import io.micronaut.context.event.BeanCreatedEventListener
+import io.micronaut.core.order.Ordered
+import io.micronaut.core.type.Argument
 import io.micronaut.inject.qualifiers.Qualifiers
 import io.micronaut.r2dbc.BasicR2dbcProperties
 import io.micronaut.r2dbc.R2dbcConnectionFactoryBean
@@ -21,6 +23,7 @@ import io.r2dbc.spi.ConnectionFactory
 import io.r2dbc.spi.ConnectionFactoryMetadata
 import io.r2dbc.spi.ConnectionFactoryOptions
 import io.r2dbc.spi.Wrapped
+import jakarta.annotation.PreDestroy
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
@@ -315,6 +318,115 @@ class H2ConnectionFactoryCloseSpec extends Specification {
         context?.close()
     }
 
+    void 'destroying a separately named alias of the pool leaves the data source open'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'spec.name': 'H2ConnectionFactoryCloseSpec.alias',
+                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb18'
+        )
+        ConnectionPool pool = (ConnectionPool) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+
+        expect:
+        context.getBean(ConnectionFactory, Qualifiers.byName('alias')).is(pool)
+
+        when:
+        context.destroyBean(Argument.of(ConnectionFactory), Qualifiers.byName('alias'))
+
+        then:
+        !pool.isDisposed()
+
+        when:
+        useConnection((ConnectionPool) context.getBean(ConnectionFactory, Qualifiers.byName('default')))
+
+        then: 'the default data source still serves connections'
+        noExceptionThrown()
+
+        when:
+        context.close()
+
+        then:
+        pool.isDisposed()
+
+        cleanup:
+        context?.close()
+    }
+
+    void 'the pool behind a decorator that a listener after every other returns is closed when the context stops'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'spec.name': 'H2ConnectionFactoryCloseSpec.late',
+                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb19'
+        )
+        ClosingDecorator decorator = (ClosingDecorator) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+        ConnectionPool pool = (ConnectionPool) decorator.delegate
+
+        when:
+        context.close()
+
+        then:
+        pool.isDisposed()
+    }
+
+    void 'the pool of a creation that a later listener fails is closed when the context stops'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'spec.name': 'H2ConnectionFactoryCloseSpec.throwing',
+                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb20'
+        )
+        ThrowingListener listener = context.getBean(ThrowingListener)
+        ConnectionPool pool = (ConnectionPool) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+        listener.armed = true
+
+        when:
+        context.createBean(ConnectionFactory, Qualifiers.byName('default'))
+
+        then:
+        thrown(RuntimeException)
+        listener.received != null
+        !listener.received.is(pool)
+
+        when:
+        context.close()
+
+        then:
+        ((ConnectionPool) listener.received).isDisposed()
+        pool.isDisposed()
+    }
+
+    void 'the pool is closed even when its decorator fails to unwrap'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'spec.name': 'H2ConnectionFactoryCloseSpec.unwrapFails',
+                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb21'
+        )
+        FailingUnwrapDecorator decorator = (FailingUnwrapDecorator) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+        ConnectionPool pool = (ConnectionPool) decorator.delegate
+
+        when:
+        context.close()
+
+        then:
+        noExceptionThrown()
+        pool.isDisposed()
+    }
+
+    void 'a bean that uses the pool as it is destroyed can still use it when the context stops'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'spec.name': 'H2ConnectionFactoryCloseSpec.dependent',
+                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb22'
+        )
+        PoolUser user = context.getBean(PoolUser)
+        ConnectionPool pool = (ConnectionPool) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+
+        when:
+        context.close()
+
+        then:
+        user.usedOnDestroy
+        pool.isDisposed()
+    }
+
     def cleanupSpec() {
         SharedPoolConnectionFactoryBean.SHARED_POOL.dispose()
     }
@@ -415,6 +527,92 @@ class H2ConnectionFactoryCloseSpec extends Specification {
         ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
             replaced << event.bean
             SharedPoolConnectionFactoryBean.SHARED_POOL
+        }
+    }
+
+    @Factory
+    @Requires(property = 'spec.name', value = 'H2ConnectionFactoryCloseSpec.alias')
+    static class AliasFactory {
+
+        @Singleton
+        @Named('alias')
+        ConnectionFactory alias(@Named('default') ConnectionFactory pool) {
+            pool
+        }
+    }
+
+    @Singleton
+    @Requires(property = 'spec.name', value = 'H2ConnectionFactoryCloseSpec.late')
+    static class LateDecoratingListener implements BeanCreatedEventListener<ConnectionFactory>, Ordered {
+
+        @Override
+        int getOrder() {
+            LOWEST_PRECEDENCE
+        }
+
+        @Override
+        ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
+            new ClosingDecorator(event.bean)
+        }
+    }
+
+    @Singleton
+    @Requires(property = 'spec.name', value = 'H2ConnectionFactoryCloseSpec.throwing')
+    static class ThrowingListener implements BeanCreatedEventListener<ConnectionFactory> {
+
+        volatile boolean armed
+        volatile ConnectionFactory received
+
+        @Override
+        ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
+            if (armed) {
+                received = event.bean
+                throw new IllegalStateException('creation fails after the pool is created')
+            }
+            event.bean
+        }
+    }
+
+    @Singleton
+    @Requires(property = 'spec.name', value = 'H2ConnectionFactoryCloseSpec.unwrapFails')
+    static class FailingUnwrapListener implements BeanCreatedEventListener<ConnectionFactory> {
+
+        @Override
+        ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
+            new FailingUnwrapDecorator(event.bean)
+        }
+    }
+
+    /**
+     * A decorator that claims to unwrap but fails to.
+     */
+    static class FailingUnwrapDecorator extends ClosingDecorator implements Wrapped<ConnectionFactory> {
+
+        FailingUnwrapDecorator(ConnectionFactory delegate) {
+            super(delegate)
+        }
+
+        @Override
+        ConnectionFactory unwrap() {
+            throw new IllegalStateException('cannot unwrap')
+        }
+    }
+
+    @Singleton
+    @Requires(property = 'spec.name', value = 'H2ConnectionFactoryCloseSpec.dependent')
+    static class PoolUser {
+
+        final ConnectionFactory connectionFactory
+        volatile boolean usedOnDestroy
+
+        PoolUser(@Named('default') ConnectionFactory connectionFactory) {
+            this.connectionFactory = connectionFactory
+        }
+
+        @PreDestroy
+        void useOnDestroy() {
+            useConnection((ConnectionPool) connectionFactory)
+            usedOnDestroy = true
         }
     }
 
