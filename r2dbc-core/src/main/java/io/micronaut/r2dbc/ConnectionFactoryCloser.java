@@ -20,21 +20,19 @@ import io.micronaut.context.event.BeanCreatedEventListener;
 import io.micronaut.context.event.BeanPreDestroyEvent;
 import io.micronaut.context.event.BeanPreDestroyEventListener;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.order.Ordered;
+import io.micronaut.inject.BeanDefinition;
 import io.r2dbc.spi.Closeable;
 import io.r2dbc.spi.ConnectionFactory;
-import io.r2dbc.spi.Wrapped;
 import jakarta.inject.Singleton;
-import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
-import java.util.Collections;
-import java.util.IdentityHashMap;
-import java.util.Set;
-import java.util.function.Predicate;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Closes the {@link ConnectionFactory} beans that {@link R2dbcConnectionFactoryBean} creates when they are destroyed,
@@ -46,12 +44,12 @@ import java.util.function.Predicate;
  * returns instead, such as a pool shared with other contexts, and connection factories created by other beans are left
  * to whoever created them.</p>
  *
- * <p>The connection factory belongs to the context whose bean it became first: one that a subclass in another context
- * returns as well, for example to share it, is not closed when that other context stops.</p>
- *
- * <p>A bean that wraps the connection factory the module created, for example one that another
- * {@link BeanCreatedEventListener} returns in its place, is closed too, as is the connection factory it wraps, if it
- * unwraps to it with {@link Wrapped#unwrap()}.</p>
+ * <p>Cleanup follows the bean that the connection factory was created for, in the context that created it. This
+ * listener runs before any other {@link BeanCreatedEventListener}, so it sees the connection factory as the factory
+ * method returned it, and records it against the definition of its bean. When that bean is destroyed, the bean as the
+ * other listeners left it, such as a decorator, is closed, then the connection factory created for it. Destroying any
+ * other bean, for example a separately named bean that wraps the same pool, or the same pool in another context,
+ * closes nothing.</p>
  *
  * @author graemerocher
  * @since 7.2.1
@@ -59,31 +57,34 @@ import java.util.function.Predicate;
 @Singleton
 @Internal
 final class ConnectionFactoryCloser implements BeanCreatedEventListener<ConnectionFactory>,
-    BeanPreDestroyEventListener<ConnectionFactory> {
+    BeanPreDestroyEventListener<ConnectionFactory>, Ordered {
 
     /**
      * How long to wait for a connection factory to close.
      */
     static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(30);
 
-    /**
-     * How many wrappers to look through for the connection factory the module created.
-     */
-    private static final int MAX_UNWRAP_DEPTH = 16;
-
     private static final Logger LOG = LoggerFactory.getLogger(ConnectionFactoryCloser.class);
 
     /**
-     * The connection factories of this context that the module created.
+     * The connection factories the module created in this context, by the definition of the bean they were created
+     * for.
      */
-    private final Set<ConnectionFactory> owned = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
+    private final Map<BeanDefinition<?>, ConnectionFactory> owned = new HashMap<>();
+
+    @Override
+    public int getOrder() {
+        // see the connection factory before another listener decorates or replaces it
+        return HIGHEST_PRECEDENCE;
+    }
 
     @Override
     public ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
         ConnectionFactory connectionFactory = event.getBean();
-        ConnectionFactory created = find(connectionFactory, CreatedConnectionFactories::remove);
-        if (created != null) {
-            owned.add(created);
+        if (CreatedConnectionFactories.remove(connectionFactory)) {
+            synchronized (owned) {
+                owned.put(event.getBeanDefinition(), connectionFactory);
+            }
         }
         return connectionFactory;
     }
@@ -91,38 +92,18 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
     @Override
     public ConnectionFactory onPreDestroy(BeanPreDestroyEvent<ConnectionFactory> event) {
         ConnectionFactory connectionFactory = event.getBean();
-        ConnectionFactory created = find(connectionFactory, owned::remove);
+        ConnectionFactory created;
+        synchronized (owned) {
+            created = owned.remove(event.getBeanDefinition());
+        }
         if (created != null) {
-            close(connectionFactory);
-            if (created != connectionFactory) {
-                close(created);
+            if (connectionFactory != created) {
+                // a decorator that another listener returned in place of the connection factory
+                close(connectionFactory);
             }
+            close(created);
         }
         return connectionFactory;
-    }
-
-    /**
-     * Finds the connection factory that matches, looking through the wrappers around it.
-     *
-     * @param connectionFactory The connection factory, which may wrap the one that matches
-     * @param matches Whether a connection factory matches
-     * @return The connection factory that matches, if any
-     */
-    private static @Nullable ConnectionFactory find(ConnectionFactory connectionFactory, Predicate<ConnectionFactory> matches) {
-        Object current = connectionFactory;
-        for (int i = 0; i < MAX_UNWRAP_DEPTH && current instanceof ConnectionFactory candidate; i++) {
-            if (matches.test(candidate)) {
-                return candidate;
-            }
-            if (!(candidate instanceof Wrapped<?> wrapped)) {
-                return null;
-            }
-            current = wrapped.unwrap();
-            if (current == candidate) {
-                return null;
-            }
-        }
-        return null;
     }
 
     private static void close(ConnectionFactory connectionFactory) {

@@ -196,21 +196,58 @@ class H2ConnectionFactoryCloseSpec extends Specification {
         owner?.close()
     }
 
-    void 'a bean that another listener wraps around the pool is closed, and so is the pool'() {
+    void 'a decorator that another listener returns in place of the pool is closed, and so is the pool'() {
         given:
         ApplicationContext context = ApplicationContext.run(
                 'spec.name': 'H2ConnectionFactoryCloseSpec.wrapping',
                 'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb13'
         )
-        ClosingWrapper wrapper = (ClosingWrapper) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
-        ConnectionPool pool = (ConnectionPool) wrapper.unwrap()
+        ClosingDecorator decorator = (ClosingDecorator) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+        ConnectionPool pool = (ConnectionPool) decorator.delegate
+
+        expect: 'the decorator does not unwrap to the pool'
+        !(decorator instanceof Wrapped)
 
         when:
         context.close()
 
         then:
-        wrapper.closed
+        decorator.closed
         pool.isDisposed()
+    }
+
+    void 'destroying a separately named bean that wraps the pool leaves the pool open'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'spec.name': 'H2ConnectionFactoryCloseSpec.separate',
+                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb14'
+        )
+        ConnectionPool pool = (ConnectionPool) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+        ConnectionFactory wrapper = context.getBean(ConnectionFactory, Qualifiers.byName('wrapper'))
+
+        expect:
+        ((Wrapped) wrapper).unwrap().is(pool)
+
+        when:
+        context.destroyBean(wrapper)
+
+        then:
+        !pool.isDisposed()
+
+        when:
+        useConnection(pool)
+
+        then: 'the data source still serves connections'
+        noExceptionThrown()
+
+        when:
+        context.close()
+
+        then:
+        pool.isDisposed()
+
+        cleanup:
+        context?.close()
     }
 
     def cleanupSpec() {
@@ -296,20 +333,58 @@ class H2ConnectionFactoryCloseSpec extends Specification {
 
         @Override
         ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
-            new ClosingWrapper(event.bean)
+            new ClosingDecorator(event.bean)
         }
     }
 
     /**
-     * Wraps a connection factory, as a tracing or proxy integration does, and records that it is closed without
-     * closing the connection factory it wraps.
+     * Decorates a connection factory without implementing {@link Wrapped}, and records that it is closed without
+     * closing the connection factory it decorates.
      */
-    static class ClosingWrapper implements ConnectionFactory, Wrapped<ConnectionFactory>, Closeable {
+    static class ClosingDecorator implements ConnectionFactory, Closeable {
 
         final ConnectionFactory delegate
         volatile boolean closed
 
-        ClosingWrapper(ConnectionFactory delegate) {
+        ClosingDecorator(ConnectionFactory delegate) {
+            this.delegate = delegate
+        }
+
+        @Override
+        Publisher<? extends Connection> create() {
+            delegate.create()
+        }
+
+        @Override
+        ConnectionFactoryMetadata getMetadata() {
+            delegate.metadata
+        }
+
+        @Override
+        Publisher<Void> close() {
+            Mono.fromRunnable { closed = true }
+        }
+    }
+
+    @Factory
+    @Requires(property = 'spec.name', value = 'H2ConnectionFactoryCloseSpec.separate')
+    static class SeparateWrapperFactory {
+
+        @Singleton
+        @Named('wrapper')
+        ConnectionFactory wrapper(@Named('default') ConnectionFactory pool) {
+            new WrappingConnectionFactory(pool)
+        }
+    }
+
+    /**
+     * A separately registered connection factory that wraps another and unwraps to it.
+     */
+    static class WrappingConnectionFactory implements ConnectionFactory, Wrapped<ConnectionFactory> {
+
+        final ConnectionFactory delegate
+
+        WrappingConnectionFactory(ConnectionFactory delegate) {
             this.delegate = delegate
         }
 
@@ -326,11 +401,6 @@ class H2ConnectionFactoryCloseSpec extends Specification {
         @Override
         ConnectionFactory unwrap() {
             delegate
-        }
-
-        @Override
-        Publisher<Void> close() {
-            Mono.fromRunnable { closed = true }
         }
     }
 
