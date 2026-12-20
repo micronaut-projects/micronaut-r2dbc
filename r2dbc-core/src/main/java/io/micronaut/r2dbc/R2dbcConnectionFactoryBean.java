@@ -58,13 +58,17 @@ public class R2dbcConnectionFactoryBean {
     }
 
     /**
-     * Method that exposes the {@link ConnectionFactory}.
+     * Method that exposes the {@link ConnectionFactory}. The connection factory it creates is closed, if it is
+     * closeable, when its bean is destroyed; a connection factory that an overriding method returns instead is not.
      * @param options the options
      * @return The connection factory
      */
     @EachBean(ConnectionFactoryOptions.class)
     @Context
     protected ConnectionFactory connectionFactory(ConnectionFactoryOptions options) {
-        return ConnectionFactories.get(options);
+        ConnectionFactory connectionFactory = ConnectionFactories.get(options);
+        // only a connection factory created here is closed when its bean is destroyed
+        CreatedConnectionFactories.add(connectionFactory);
+        return connectionFactory;
     }
 }

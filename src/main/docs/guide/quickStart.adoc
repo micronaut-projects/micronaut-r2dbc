@@ -61,6 +61,8 @@ r2dbc:
 
 TIP: The R2DBC `ConnectionFactory` object can be injected anywhere in your code with dependency injection.
 
+NOTE: A `ConnectionFactory` that Micronaut R2DBC creates belongs to its application context. When its bean is destroyed, for example because the context stops, it is closed if it can be, as an r2dbc-pool `ConnectionPool` can, and its connections are released. Do not keep using it after that. A `ConnectionFactory` that your own code creates, or that a subclass of `R2dbcConnectionFactoryBean` returns in place of the one Micronaut R2DBC creates, is not closed.
+
 Now define a `@MappedEntity` that maps to the `author` table defined in the schema:
 
 snippet::example.Author[project-base="doc-examples/example", source="main", indent="0"]
