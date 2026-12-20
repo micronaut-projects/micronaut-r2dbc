@@ -6,6 +6,7 @@ import io.micronaut.context.annotation.EachBean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Replaces
 import io.micronaut.context.annotation.Requires
+import io.micronaut.context.annotation.Value
 import io.micronaut.context.event.BeanCreatedEvent
 import io.micronaut.context.event.BeanCreatedEventListener
 import io.micronaut.inject.qualifiers.Qualifiers
@@ -27,6 +28,8 @@ import reactor.core.Disposable
 import reactor.core.publisher.Mono
 import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
+
+import java.util.concurrent.CopyOnWriteArrayList
 
 class H2ConnectionFactoryCloseSpec extends Specification {
 
@@ -196,24 +199,86 @@ class H2ConnectionFactoryCloseSpec extends Specification {
         owner?.close()
     }
 
-    void 'a decorator that another listener returns in place of the pool is closed, and so is the pool'() {
+    void 'the pool behind a decorator that another listener returns in its place is closed'() {
         given:
         ApplicationContext context = ApplicationContext.run(
                 'spec.name': 'H2ConnectionFactoryCloseSpec.wrapping',
-                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb13'
+                'spec.unwraps': unwraps,
+                'r2dbc.datasources.default.url': "r2dbc:pool:h2:mem:///closedb13$unwraps"
         )
         ClosingDecorator decorator = (ClosingDecorator) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
         ConnectionPool pool = (ConnectionPool) decorator.delegate
 
-        expect: 'the decorator does not unwrap to the pool'
-        !(decorator instanceof Wrapped)
+        expect:
+        (decorator instanceof Wrapped) == unwraps
 
         when:
         context.close()
 
-        then:
-        decorator.closed
+        then: 'the pool is closed, and the decorator too if it unwraps to the pool'
         pool.isDisposed()
+        decorator.closed == unwraps
+
+        where:
+        unwraps << [false, true]
+    }
+
+    void 'a shared pool that another listener returns in place of each pool is not closed'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'spec.name': 'H2ConnectionFactoryCloseSpec.replacing',
+                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb15',
+                'r2dbc.datasources.other.url': 'r2dbc:pool:h2:mem:///closedb17'
+        )
+        ReplacingListener listener = context.getBean(ReplacingListener)
+
+        expect:
+        ['default', 'other'].every {
+            context.getBean(ConnectionFactory, Qualifiers.byName(it)).is(SharedPoolConnectionFactoryBean.SHARED_POOL)
+        }
+        listener.replaced.size() == 2
+
+        when:
+        context.close()
+
+        then: 'the pool the module created for each data source is closed'
+        listener.replaced.every { ((ConnectionPool) it).isDisposed() }
+        !SharedPoolConnectionFactoryBean.SHARED_POOL.isDisposed()
+
+        when:
+        useConnection(SharedPoolConnectionFactoryBean.SHARED_POOL)
+
+        then: 'the shared pool stays usable by its other users'
+        noExceptionThrown()
+    }
+
+    void 'destroying a data source bean leaves a second bean created from its definition open'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'r2dbc.datasources.default.url': 'r2dbc:pool:h2:mem:///closedb16'
+        )
+        ConnectionPool first = (ConnectionPool) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+        ConnectionPool second = (ConnectionPool) context.createBean(ConnectionFactory, Qualifiers.byName('default'))
+
+        expect:
+        !first.is(second)
+
+        when:
+        context.destroyBean(first)
+
+        then:
+        first.isDisposed()
+        !second.isDisposed()
+
+        when:
+        useConnection(second)
+
+        then: 'the second pool still serves connections'
+        noExceptionThrown()
+
+        cleanup:
+        second?.dispose()
+        context?.close()
     }
 
     void 'destroying a separately named bean that wraps the pool leaves the pool open'() {
@@ -333,7 +398,38 @@ class H2ConnectionFactoryCloseSpec extends Specification {
 
         @Override
         ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
-            new ClosingDecorator(event.bean)
+            unwraps ? new UnwrappingClosingDecorator(event.bean) : new ClosingDecorator(event.bean)
+        }
+
+        @Value('${spec.unwraps:false}')
+        boolean unwraps
+    }
+
+    @Singleton
+    @Requires(property = 'spec.name', value = 'H2ConnectionFactoryCloseSpec.replacing')
+    static class ReplacingListener implements BeanCreatedEventListener<ConnectionFactory> {
+
+        final List<ConnectionFactory> replaced = new CopyOnWriteArrayList<>()
+
+        @Override
+        ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
+            replaced << event.bean
+            SharedPoolConnectionFactoryBean.SHARED_POOL
+        }
+    }
+
+    /**
+     * Decorates a connection factory, as a tracing or proxy integration does, and unwraps to it.
+     */
+    static class UnwrappingClosingDecorator extends ClosingDecorator implements Wrapped<ConnectionFactory> {
+
+        UnwrappingClosingDecorator(ConnectionFactory delegate) {
+            super(delegate)
+        }
+
+        @Override
+        ConnectionFactory unwrap() {
+            delegate
         }
     }
 
