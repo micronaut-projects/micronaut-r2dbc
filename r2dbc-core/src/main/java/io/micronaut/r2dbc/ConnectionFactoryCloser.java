@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 /**
@@ -326,7 +327,7 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
         private final BeanDefinition<?> definition;
         private final @Nullable ConnectionFactory closeable;
         private final WeakReference<ConnectionFactory> connectionFactory;
-        private volatile @Nullable WeakReference<ConnectionFactory> bean;
+        private final AtomicReference<@Nullable WeakReference<ConnectionFactory>> bean = new AtomicReference<>();
         private volatile boolean taken;
 
         Claim(BeanDefinition<?> definition, ConnectionFactory connectionFactory) {
@@ -346,11 +347,11 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
          * @param settled The bean instance the bean created listeners settled on
          */
         void settle(ConnectionFactory settled) {
-            bean = new WeakReference<>(settled);
+            bean.set(new WeakReference<>(settled));
         }
 
         private @Nullable ConnectionFactory linked() {
-            WeakReference<ConnectionFactory> settled = bean;
+            WeakReference<ConnectionFactory> settled = bean.get();
             return settled != null ? settled.get() : null;
         }
 
