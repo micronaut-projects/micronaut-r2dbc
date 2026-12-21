@@ -154,31 +154,8 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
         if (pending == null) {
             return;
         }
-        BeanDefinition<?> definition = event.getBeanDefinition();
         ConnectionFactory bean = event.getBean();
-        Creation wrapped = null;
-        Creation atDepth = null;
-        Creation innermost = null;
-        for (Iterator<Creation> i = pending.descendingIterator(); i.hasNext(); ) {
-            Creation creation = i.next();
-            if (creation.isOf(definition)) {
-                Claim claim = creation.claim();
-                ConnectionFactory created = claim != null ? claim.created() : null;
-                if (created != null && (created == bean || unwrapsTo(bean, created))) {
-                    // the bean is or wraps the connection factory of this creation
-                    wrapped = creation;
-                    break;
-                }
-                if (atDepth == null && creation.depth == depth) {
-                    // the creation whose listeners are being called, rather than a nested one that failed
-                    atDepth = creation;
-                }
-                if (innermost == null) {
-                    innermost = creation;
-                }
-            }
-        }
-        Creation match = wrapped != null ? wrapped : atDepth != null ? atDepth : innermost;
+        Creation match = creationOf(pending, event.getBeanDefinition(), bean, depth);
         if (match != null) {
             pending.remove(match);
             Claim claim = match.claim();
@@ -189,6 +166,42 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
         if (pending.isEmpty()) {
             creating.remove();
         }
+    }
+
+    /**
+     * Finds the pending creation that a settled bean is the result of: the one whose connection factory the bean is or
+     * wraps, else the innermost one of its definition at its stack depth, rather than a nested one that failed, else
+     * the innermost one of its definition.
+     *
+     * @param pending The pending creations, innermost last
+     * @param definition The definition of the bean
+     * @param bean The bean
+     * @param depth The stack depth its listeners are called at
+     * @return The creation, if any
+     */
+    private static @Nullable Creation creationOf(Deque<Creation> pending, BeanDefinition<?> definition,
+                                                 ConnectionFactory bean, long depth) {
+        Creation atDepth = null;
+        Creation innermost = null;
+        for (Iterator<Creation> i = pending.descendingIterator(); i.hasNext(); ) {
+            Creation creation = i.next();
+            if (!creation.isOf(definition)) {
+                continue;
+            }
+            if (creation.isResultOf(bean)) {
+                return creation;
+            }
+            if (atDepth == null && creation.depth == depth) {
+                atDepth = creation;
+            }
+            if (innermost == null) {
+                innermost = creation;
+            }
+        }
+        if (atDepth != null) {
+            return atDepth;
+        }
+        return innermost;
     }
 
     @Override
@@ -261,17 +274,6 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
                 claim.taken = true;
             }
         }
-    }
-
-    /**
-     * @param connectionFactory A connection factory
-     * @return Whether closing it would do something: it is closeable, and not disposed if it can tell
-     */
-    private static boolean isOpen(ConnectionFactory connectionFactory) {
-        if (connectionFactory instanceof Disposable disposable) {
-            return !disposable.isDisposed();
-        }
-        return connectionFactory instanceof Closeable;
     }
 
     /**
@@ -356,6 +358,17 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
         }
 
         /**
+         * @param connectionFactory A connection factory
+         * @return Whether closing it would do something: it is closeable, and not disposed if it can tell
+         */
+        private static boolean isOpen(ConnectionFactory connectionFactory) {
+            if (connectionFactory instanceof Disposable disposable) {
+                return !disposable.isDisposed();
+            }
+            return connectionFactory instanceof Closeable;
+        }
+
+        /**
          * @param created The connection factory of this claim
          * @return Whether its bean is an open decorator of it, which destroying the bean closes
          */
@@ -400,6 +413,16 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
 
         @Nullable Claim claim() {
             return claim != null ? claim.get() : null;
+        }
+
+        /**
+         * @param bean A settled bean
+         * @return Whether it is, or wraps, the connection factory the module created in this creation
+         */
+        boolean isResultOf(ConnectionFactory bean) {
+            Claim held = claim();
+            ConnectionFactory created = held != null ? held.created() : null;
+            return created != null && (created == bean || unwrapsTo(bean, created));
         }
 
         /**
