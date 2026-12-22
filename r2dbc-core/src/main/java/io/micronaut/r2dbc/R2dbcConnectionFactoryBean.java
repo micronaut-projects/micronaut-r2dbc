@@ -40,8 +40,9 @@ public class R2dbcConnectionFactoryBean {
 
     /**
      * The closer of the context this is a bean of, set by {@link ConnectionFactoryCloserBinder}, if it is one.
+     * It is set only as the bean is created, before the context makes the bean available to any other thread.
      */
-    volatile @Nullable ConnectionFactoryCloser closer;
+    @Nullable ConnectionFactoryCloser closer;
 
     /**
      * Method that exposes the {@link io.r2dbc.spi.ConnectionFactoryOptions.Builder}.
@@ -73,10 +74,9 @@ public class R2dbcConnectionFactoryBean {
     @Context
     protected ConnectionFactory connectionFactory(ConnectionFactoryOptions options) {
         ConnectionFactory connectionFactory = ConnectionFactories.get(options);
-        ConnectionFactoryCloser contextCloser = closer;
-        if (contextCloser != null) {
+        if (closer != null) {
             // only a connection factory created here is closed when its bean is destroyed
-            contextCloser.created(connectionFactory);
+            closer.created(connectionFactory);
         }
         return connectionFactory;
     }
