@@ -21,6 +21,7 @@ import io.micronaut.context.annotation.Factory;
 import io.r2dbc.spi.ConnectionFactories;
 import io.r2dbc.spi.ConnectionFactory;
 import io.r2dbc.spi.ConnectionFactoryOptions;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Core factory bean that exposes the following beans.
@@ -36,6 +37,11 @@ import io.r2dbc.spi.ConnectionFactoryOptions;
  */
 @Factory
 public class R2dbcConnectionFactoryBean {
+
+    /**
+     * The closer of the context this is a bean of, set by {@link ConnectionFactoryCloserBinder}, if it is one.
+     */
+    volatile @Nullable ConnectionFactoryCloser closer;
 
     /**
      * Method that exposes the {@link io.r2dbc.spi.ConnectionFactoryOptions.Builder}.
@@ -67,8 +73,11 @@ public class R2dbcConnectionFactoryBean {
     @Context
     protected ConnectionFactory connectionFactory(ConnectionFactoryOptions options) {
         ConnectionFactory connectionFactory = ConnectionFactories.get(options);
-        // only a connection factory created here is closed when its bean is destroyed
-        CreatedConnectionFactories.add(connectionFactory);
+        ConnectionFactoryCloser contextCloser = closer;
+        if (contextCloser != null) {
+            // only a connection factory created here is closed when its bean is destroyed
+            contextCloser.created(connectionFactory);
+        }
         return connectionFactory;
     }
 }

@@ -53,8 +53,9 @@ import java.util.stream.Stream;
  * instead, such as a pool shared with other contexts, and connection factories created by other beans are left to
  * whoever created them.</p>
  *
- * <p>This listener runs before any other {@link BeanCreatedEventListener}, so it sees each connection factory as the
- * factory method returned it, and claims it for this context and the definition of its bean.
+ * <p>The factory bean, which {@link ConnectionFactoryCloserBinder} gives this closer, claims each connection factory
+ * for this context as it creates it, before any {@link BeanCreatedEventListener} can decorate or replace it. This
+ * listener, which runs before the others, then links the claim to the definition of its bean.
  * {@link ConnectionFactoryOwnershipRecorder}, which runs after the other listeners, links the claim to the bean instance
  * they settled on, such as a decorator. When a bean of the same definition is destroyed, the connection factory is
  * closed if the bean is the instance its claim is linked to, or is or unwraps to the connection factory with
@@ -63,8 +64,8 @@ import java.util.stream.Stream;
  * alias of the same pool, or another instance of the same definition, closes nothing of this one.</p>
  *
  * <p>A connection factory that no destroyed bean is matched with, for example because a listener with the same order
- * as the recorder replaced its bean after it, or because its creation failed in a later listener, is closed when this
- * context stops. A claim holds a connection factory that cannot be closed, such as a plain driver connection factory,
+ * as this one put a decorator that does not unwrap in its place before it, or one with the same order as the recorder
+ * replaced its bean after it, or because its creation failed in a listener, is closed when this context stops. A claim holds a connection factory that cannot be closed, such as a plain driver connection factory,
  * and the bean it is linked to only weakly, so they are collected once nothing else holds them, as a decorator of the
  * connection factory would. A claim whose connection factory is collected, or already disposed, for example by the
  * caller of {@code createBean}, with nothing else to close, is dropped the next time a connection factory is created or
@@ -110,18 +111,23 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
         return HIGHEST_PRECEDENCE;
     }
 
+    /**
+     * Claims a connection factory for this context, as the factory bean of the context creates it.
+     *
+     * @param connectionFactory The connection factory
+     */
+    void created(ConnectionFactory connectionFactory) {
+        synchronized (claims) {
+            dropFinished();
+            claims.add(new Claim(connectionFactory));
+        }
+    }
+
     @Override
     public ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
         ConnectionFactory connectionFactory = event.getBean();
         BeanDefinition<?> definition = event.getBeanDefinition();
-        Claim claim = null;
-        if (CreatedConnectionFactories.remove(connectionFactory)) {
-            claim = new Claim(definition, connectionFactory);
-            synchronized (claims) {
-                dropFinished();
-                claims.add(claim);
-            }
-        }
+        Claim claim = claimFor(connectionFactory, definition);
         Deque<Creation> pending = creating.get();
         if (pending == null) {
             pending = new ArrayDeque<>(2);
@@ -130,6 +136,25 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
         pending.removeIf(Creation::isStale);
         pending.addLast(new Creation(definition, claim, stackDepth()));
         return connectionFactory;
+    }
+
+    /**
+     * Links the claim on the connection factory that a bean being created is, or already wraps, to its definition.
+     *
+     * @param bean The bean
+     * @param definition Its definition
+     * @return The claim, if the module created the connection factory for this bean
+     */
+    private @Nullable Claim claimFor(ConnectionFactory bean, BeanDefinition<?> definition) {
+        synchronized (claims) {
+            for (Claim claim : claims) {
+                if (claim.definition == null && claim.isOf(bean)) {
+                    claim.definition = definition;
+                    return claim;
+                }
+            }
+            return null;
+        }
     }
 
     /**
@@ -250,7 +275,7 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
             dropFinished();
             for (Iterator<Claim> i = claims.iterator(); i.hasNext(); ) {
                 Claim claim = i.next();
-                if (claim.definition.equals(definition) && claim.isOf(bean)) {
+                if (definition.equals(claim.definition) && claim.isOf(bean)) {
                     i.remove();
                     claim.taken = true;
                     return claim;
@@ -320,20 +345,20 @@ final class ConnectionFactoryCloser implements BeanCreatedEventListener<Connecti
     }
 
     /**
-     * A connection factory the module created, the definition of the bean it was created for, and the bean instance
-     * the bean created listeners settled on, once they have. The connection factory is held strongly only if closing it
+     * A connection factory the module created, the definition of the bean it was created for, once its bean created
+     * listeners are called, and the bean instance they settled on, once they have. The connection factory is held strongly only if closing it
      * would do something, and the bean only weakly: whatever destroys the bean holds it.
      */
     private static final class Claim {
 
-        private final BeanDefinition<?> definition;
+        // guarded by claims
+        private @Nullable BeanDefinition<?> definition;
         private final @Nullable ConnectionFactory closeable;
         private final WeakReference<ConnectionFactory> connectionFactory;
         private final AtomicReference<@Nullable WeakReference<ConnectionFactory>> bean = new AtomicReference<>();
         private volatile boolean taken;
 
-        Claim(BeanDefinition<?> definition, ConnectionFactory connectionFactory) {
-            this.definition = definition;
+        Claim(ConnectionFactory connectionFactory) {
             this.closeable = isOpen(connectionFactory) ? connectionFactory : null;
             this.connectionFactory = new WeakReference<>(connectionFactory);
         }

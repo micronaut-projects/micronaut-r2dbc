@@ -33,6 +33,7 @@ import reactor.core.publisher.Mono
 import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
+import java.lang.ref.WeakReference
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -557,17 +558,58 @@ class H2ConnectionFactoryCloseSpec extends Specification {
         )
         Object closer = context.getBean(Class.forName('io.micronaut.r2dbc.ConnectionFactoryCloser'))
         ConnectionFactory singleton = context.getBean(ConnectionFactory, Qualifiers.byName('default'))
-        ConnectionFactory second = context.createBean(ConnectionFactory, Qualifiers.byName('default'))
 
         expect:
-        !(second instanceof Closeable)
-        !(second instanceof Disposable)
-        !second.is(singleton)
-        !retained(closer, singleton)
-        !retained(closer, second)
+        !(singleton instanceof Closeable)
+        !(singleton instanceof Disposable)
+        claimed(closer, singleton)
+
+        when: 'nothing but its claim refers to a second one'
+        WeakReference<ConnectionFactory> second = createAndDrop(context)
+
+        then: 'it is collected, so the claim holds neither it nor its bean strongly'
+        new PollingConditions(timeout: 10).eventually {
+            System.gc()
+            assert second.get() == null
+        }
 
         cleanup:
         context?.close()
+    }
+
+    void 'the pool behind a decorator that an equal priority listener returns before the closer is called is closed'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                'spec.name': 'H2ConnectionFactoryCloseSpec.first',
+                'spec.unwraps': unwraps,
+                'r2dbc.datasources.default.url': "r2dbc:pool:h2:mem:///${database}"
+        )
+        FirstListener listener = context.getBean(FirstListener)
+        ClosingDecorator decorator = (ClosingDecorator) context.getBean(ConnectionFactory, Qualifiers.byName('default'))
+        ConnectionPool pool = (ConnectionPool) decorator.delegate
+
+        expect: 'the listener was called before the closer'
+        listener.first
+
+        when:
+        context.destroyBean(decorator)
+
+        then: 'a decorator that unwraps to the pool is matched with it'
+        pool.isDisposed() == unwraps
+
+        when:
+        context.close()
+
+        then: 'the context stopping closes the pool in any case'
+        pool.isDisposed()
+
+        cleanup:
+        context?.close()
+
+        where:
+        unwraps | database
+        false   | 'closedb30'
+        true    | 'closedb31'
     }
 
     void 'a closeable decorator of an unpooled connection factory that a listener after every other returns is closed'() {
@@ -627,12 +669,8 @@ class H2ConnectionFactoryCloseSpec extends Specification {
         }
     }
 
-    private static boolean retained(Object closer, ConnectionFactory connectionFactory) {
-        List claims = (List) closer.@claims
-        synchronized (claims) {
-            // a claim holds its bean only weakly, so only a closeable connection factory is held strongly
-            claims.any { it.@closeable.is(connectionFactory) }
-        }
+    private static WeakReference<ConnectionFactory> createAndDrop(ApplicationContext context) {
+        new WeakReference<>(context.createBean(ConnectionFactory, Qualifiers.byName('default')))
     }
 
     def cleanupSpec() {
@@ -833,6 +871,33 @@ class H2ConnectionFactoryCloseSpec extends Specification {
         @Override
         ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
             new UnwrappingClosingDecorator(event.bean)
+        }
+    }
+
+    @Singleton
+    @Requires(property = 'spec.name', value = 'H2ConnectionFactoryCloseSpec.first')
+    static class FirstListener implements BeanCreatedEventListener<ConnectionFactory>, Ordered {
+
+        private final BeanContext beanContext
+        private final boolean unwraps
+        volatile boolean first
+
+        FirstListener(BeanContext beanContext, @Value('${spec.unwraps}') boolean unwraps) {
+            this.beanContext = beanContext
+            this.unwraps = unwraps
+        }
+
+        @Override
+        int getOrder() {
+            HIGHEST_PRECEDENCE
+        }
+
+        @Override
+        ConnectionFactory onCreated(BeanCreatedEvent<ConnectionFactory> event) {
+            Object closer = beanContext.getBean(Class.forName('io.micronaut.r2dbc.ConnectionFactoryCloser'))
+            // the closer links the claim to the definition when it is called
+            first = ((List) closer.@claims).every { it.@definition == null }
+            unwraps ? new UnwrappingClosingDecorator(event.bean) : new ClosingDecorator(event.bean)
         }
     }
 
