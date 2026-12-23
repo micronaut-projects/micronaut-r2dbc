@@ -1,0 +1,8 @@
+plugins {
+    id "io.micronaut.build.internal.r2dbc-scala-example"
+}
+
+dependencies {
+    compileOnly(mnSerde.micronaut.serde.processor)
+    testImplementation(libs.junit.platform.engine)
+}
