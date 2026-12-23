@@ -21,6 +21,8 @@ dependencies {
     micronautBoms(platform(mnLogging.micronaut.logging.bom))
     micronautBoms(platform(mnTest.micronaut.test.bom))
     micronautBoms(platform(mnFlyway.micronaut.flyway.bom))
+    // the version of the Serde processor that the Micronaut Gradle plugin adds
+    micronautBoms(platform(mnSerde.micronaut.serde.bom))
     compileOnly(mnData.micronaut.data.processor)
     implementation projects.micronautR2dbcCore
     implementation(mnData.micronaut.data.r2dbc) {
