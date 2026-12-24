@@ -31,6 +31,9 @@ class BookControllerTest extends TestPropertyProvider:
   @Inject
   var bookClient: BookClient = uninitialized
 
+  @Inject
+  var authorClient: AuthorClient = uninitialized
+
   @BeforeAll
   def setupData(
     operations: R2dbcOperations,
@@ -73,6 +76,13 @@ class BookControllerTest extends TestPropertyProvider:
   def testListBooksMicronautData(): Unit =
     assertEquals(5, bookClient.list().size)
 
+  @Test
+  def testGetAuthor(): Unit =
+    val authors = authorClient.all()
+
+    assertEquals(Set("Stephen King", "James Patterson", "Michael Crichton"), authors.map(_.name).toSet)
+    authors.foreach(author => assertEquals(author, authorClient.get(author.id)))
+
   override def getProperties: util.Map[String, String] =
     container.start()
     Map(
@@ -95,3 +105,12 @@ trait BookClient:
 
   @Get("/")
   def list(): List[Book]
+
+@Client("/authors")
+trait AuthorClient:
+
+  @Get
+  def all(): List[Author]
+
+  @Get("/id?id={id}")
+  def get(id: Long): Author
