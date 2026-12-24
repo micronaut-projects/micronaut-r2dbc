@@ -10,7 +10,7 @@ class AuthorController(repository: AuthorRepository):
 
   @Get
   def all(): Flux[Author] = // <1>
-    Flux.from(repository.findAll())
+    repository.findAll()
 
   @Get("/id")
   def get(id: Long): Mono[Author] = // <2>

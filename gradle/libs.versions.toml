@@ -12,7 +12,7 @@ micronaut-flyway = "8.1.1"
 micronaut-validation = "5.2.1"
 micronaut-logging = "2.1.0"
 micronaut-micrometer = "6.1.2"
-micronaut-scala = "1.0.0-M3"
+micronaut-scala = "1.0.0-M4"
 
 groovy = "5.0.3"
 scala = "3.9.0"
