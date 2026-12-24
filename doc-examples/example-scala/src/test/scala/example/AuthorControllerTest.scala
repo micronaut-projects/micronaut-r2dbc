@@ -45,9 +45,10 @@ class AuthorControllerTest extends TestPropertyProvider:
 
   @Test
   def testGetAuthor(): Unit =
-    val author = authorClient.all().head
+    val authors = authorClient.all()
 
-    assertEquals(author, authorClient.get(author.id))
+    assertEquals(2, authors.size)
+    authors.foreach(author => assertEquals(author, authorClient.get(author.id)))
 
   override def getProperties: util.Map[String, String] =
     container.start()
