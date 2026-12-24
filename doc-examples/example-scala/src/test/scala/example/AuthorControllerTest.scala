@@ -14,7 +14,6 @@ import org.junit.jupiter.api.TestInstance
 import org.testcontainers.containers.MySQLContainer
 import org.testcontainers.utility.DockerImageName
 import reactor.core.publisher.Flux
-import reactor.core.publisher.Mono
 
 import java.util
 import scala.compiletime.uninitialized
@@ -24,54 +23,31 @@ class MySQL extends MySQLContainer[MySQL](DockerImageName.parse("mysql:8.4.5"))
 
 @MicronautTest(transactional = false)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class BookControllerTest extends TestPropertyProvider:
+class AuthorControllerTest extends TestPropertyProvider:
 
   private val container = MySQL()
 
   @Inject
-  var bookClient: BookClient = uninitialized
+  var authorClient: AuthorClient = uninitialized
 
   @BeforeAll
-  def setupData(
-    operations: R2dbcOperations,
-    authorRepository: AuthorRepository,
-    bookRepository: BookRepository
-  ): Unit =
-    // tag::programmatic-tx[]
-    Mono.from(operations.withTransaction(status =>
-      Flux.from(authorRepository.save(Author("Stephen King")))
-        .flatMap(author => bookRepository.saveAll(util.List.of(
-          Book("The Stand", 1000, author),
-          Book("The Shining", 400, author)
-        )))
-        .thenMany(Flux.from(authorRepository.save(Author("James Patterson"))))
-        .flatMap(author => bookRepository.save(Book("Along Came a Spider", 300, author)))
-        .`then`()
-    )).block()
-    // end::programmatic-tx[]
-
-    // tag::programmatic-tx-status[]
-    Flux.from(operations.withTransaction(status => // <1>
-      Flux.from(authorRepository.save(Author("Michael Crichton")))
-        .flatMap(author => operations.withTransaction(status, _ => // <2>
-          bookRepository.saveAll(util.List.of(
-            Book("Jurassic Park", 300, author),
-            Book("Disclosure", 400, author)
-          ))
-        ))
+  def setupData(operations: R2dbcOperations, authorRepository: AuthorRepository): Unit =
+    Flux.from(operations.withTransaction(status =>
+      authorRepository.saveAll(util.List.of(Author("Stephen King"), Author("James Patterson")))
     )).collectList().block()
-    // end::programmatic-tx-status[]
 
   @AfterAll
   def cleanup(): Unit = container.stop()
 
   @Test
-  def testListBooks(): Unit =
-    assertEquals(5, bookClient.list().size)
+  def testListAuthors(): Unit =
+    assertEquals(Set("Stephen King", "James Patterson"), authorClient.all().map(_.name).toSet)
 
   @Test
-  def testListBooksMicronautData(): Unit =
-    assertEquals(5, bookClient.list().size)
+  def testGetAuthor(): Unit =
+    val author = authorClient.all().head
+
+    assertEquals(author, authorClient.get(author.id))
 
   override def getProperties: util.Map[String, String] =
     container.start()
@@ -90,8 +66,11 @@ class BookControllerTest extends TestPropertyProvider:
       "r2dbc.datasources.default.options.tlsVersion" -> "TLSv1.2"
     ).asJava
 
-@Client("/books")
-trait BookClient:
+@Client("/authors")
+trait AuthorClient:
 
-  @Get("/")
-  def list(): List[Book]
+  @Get
+  def all(): List[Author]
+
+  @Get("/id?id={id}")
+  def get(id: Long): Author
