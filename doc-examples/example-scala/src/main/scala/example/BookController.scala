@@ -1,0 +1,47 @@
+package example
+
+import io.micronaut.http.HttpResponse
+import io.micronaut.http.annotation.Body
+import io.micronaut.http.annotation.Controller
+import io.micronaut.http.annotation.Delete
+import io.micronaut.http.annotation.Get
+import io.micronaut.http.annotation.Post
+import io.micronaut.http.annotation.Put
+import jakarta.transaction.Transactional
+import jakarta.validation.Valid
+import jakarta.validation.constraints.NotNull
+import reactor.core.publisher.Flux
+import reactor.core.publisher.Mono
+
+@Controller("/books")
+class BookController(bookRepository: BookRepository):
+
+  // tag::create[]
+  @Post("/")
+  @Transactional // the repository saves only within a transaction
+  def create(@Body @Valid book: Book): Mono[Book] =
+    Mono.from(bookRepository.save(book))
+  // end::create[]
+
+  // tag::read[]
+  @Get("/")
+  def all(): Flux[Book] =
+    bookRepository.findAll() // <1>
+
+  @Get("/{id}")
+  def show(id: Long): Mono[Book] =
+    bookRepository.findById(id) // <2>
+  // end::read[]
+
+  // tag::update[]
+  @Put("/{id}")
+  def update(id: Long, @Body @Valid book: Book): Mono[Book] =
+    Mono.from(bookRepository.update(book.copy(id = id)))
+  // end::update[]
+
+  // tag::delete[]
+  @Delete("/{id}")
+  def delete(id: Long): Mono[HttpResponse[?]] =
+    Mono.from(bookRepository.deleteById(id))
+      .map(deleted => if deleted.longValue > 0 then HttpResponse.noContent() else HttpResponse.notFound())
+  // end::delete[]

@@ -12,8 +12,10 @@ micronaut-flyway = "8.1.1"
 micronaut-validation = "5.2.1"
 micronaut-logging = "2.1.0"
 micronaut-micrometer = "6.1.2"
+micronaut-scala = "1.0.0-M4"
 
 groovy = "5.0.3"
+scala = "3.9.0"
 
 # R2DBC Drivers
 
@@ -49,6 +51,11 @@ micronaut-test-resources = { module = "io.micronaut.testresources:micronaut-test
 micronaut-validation = { module = "io.micronaut.validation:micronaut-validation-bom", version.ref = "micronaut-validation" }
 micronaut-logging = { module = "io.micronaut.logging:micronaut-logging-bom", version.ref = "micronaut-logging" }
 micronaut-micrometer = { module = "io.micronaut.micrometer:micronaut-micrometer-core", version.ref = "micronaut-micrometer" }
+
+# Scala
+micronaut-inject-scala = { module = "io.micronaut.scala:micronaut-inject-scala_3.9.0", version.ref = "micronaut-scala" }
+micronaut-runtime-scala = { module = "io.micronaut.scala:micronaut-runtime-scala", version.ref = "micronaut-scala" }
+scala3-library = { module = "org.scala-lang:scala3-library_3", version.ref = "scala" }
 
 # R2DBC API
 
