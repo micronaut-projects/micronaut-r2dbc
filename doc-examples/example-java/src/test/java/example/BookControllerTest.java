@@ -2,7 +2,11 @@ package example;
 
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.data.r2dbc.operations.R2dbcOperations;
+import io.micronaut.http.annotation.Body;
+import io.micronaut.http.annotation.Delete;
 import io.micronaut.http.annotation.Get;
+import io.micronaut.http.annotation.Post;
+import io.micronaut.http.annotation.Put;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import io.micronaut.test.support.TestPropertyProvider;
@@ -88,6 +92,44 @@ public class BookControllerTest implements TestPropertyProvider {
         );
     }
 
+    @Test
+    void testCreateBook() {
+        Author author = bookNamed("The Stand").getAuthor();
+
+        Book created = bookClient.create(new Book("Misery", 420, author));
+        try {
+            Book found = bookClient.get(created.getId());
+            Assertions.assertEquals("Misery", found.getTitle());
+            Assertions.assertEquals(420, found.getPages());
+            Assertions.assertEquals("Stephen King", found.getAuthor().getName());
+        } finally {
+            bookClient.delete(created.getId());
+        }
+    }
+
+    @Test
+    void testUpdateChangesTheBookOfThePath() {
+        Book book = bookNamed("Jurassic Park");
+        Book other = bookNamed("Disclosure");
+
+        // the ID in the body is that of another book
+        Book changed = new Book("Jurassic Park", 448, book.getAuthor());
+        changed.setId(other.getId());
+        bookClient.update(book.getId(), changed);
+        try {
+            Assertions.assertEquals(448, bookClient.get(book.getId()).getPages());
+            Assertions.assertEquals("Disclosure", bookClient.get(other.getId()).getTitle());
+            Assertions.assertEquals(400, bookClient.get(other.getId()).getPages());
+        } finally {
+            bookClient.update(book.getId(), book);
+            bookClient.update(other.getId(), other);
+        }
+    }
+
+    private Book bookNamed(String title) {
+        return bookClient.list().stream().filter(book -> book.getTitle().equals(title)).findFirst().orElseThrow();
+    }
+
     @Override
     public Map<String, String> getProperties() {
         container = new MySQLContainer<>(DockerImageName.parse("mysql:8.4.5"));
@@ -112,5 +154,17 @@ public class BookControllerTest implements TestPropertyProvider {
     interface BookClient {
         @Get("/")
         List<Book> list();
+
+        @Get("/{id}")
+        Book get(Long id);
+
+        @Post("/")
+        Book create(@Body Book book);
+
+        @Put("/{id}")
+        Book update(Long id, @Body Book book);
+
+        @Delete("/{id}")
+        void delete(Long id);
     }
 }
