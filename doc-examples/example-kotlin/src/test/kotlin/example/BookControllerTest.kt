@@ -1,7 +1,11 @@
 package example
 
 import io.micronaut.data.r2dbc.operations.R2dbcOperations
+import io.micronaut.http.annotation.Body
+import io.micronaut.http.annotation.Delete
 import io.micronaut.http.annotation.Get
+import io.micronaut.http.annotation.Post
+import io.micronaut.http.annotation.Put
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import io.micronaut.test.support.TestPropertyProvider
@@ -81,6 +85,42 @@ class BookControllerTest : TestPropertyProvider {
         )
     }
 
+    @Test
+    fun testCreateBook() {
+        val author = bookNamed("The Stand").author
+
+        val created = bookClient.create(Book("Misery", 420, author))
+        try {
+            val found = bookClient.get(created.id!!)
+            assertEquals("Misery", found.title)
+            assertEquals(420, found.pages)
+            assertEquals("Stephen King", found.author.name)
+        } finally {
+            bookClient.delete(created.id!!)
+        }
+    }
+
+    @Test
+    fun testUpdateChangesTheBookOfThePath() {
+        val book = bookNamed("Jurassic Park")
+        val other = bookNamed("Disclosure")
+
+        // the ID in the body is that of another book
+        val changed = Book("Jurassic Park", 448, book.author)
+        changed.id = other.id
+        bookClient.update(book.id!!, changed)
+        try {
+            assertEquals(448, bookClient.get(book.id!!).pages)
+            assertEquals("Disclosure", bookClient.get(other.id!!).title)
+            assertEquals(400, bookClient.get(other.id!!).pages)
+        } finally {
+            bookClient.update(book.id!!, book)
+            bookClient.update(other.id!!, other)
+        }
+    }
+
+    private fun bookNamed(title: String): Book = bookClient.list().first { it.title == title }
+
     override fun getProperties(): Map<String, String> {
         container = MySQLContainer(DockerImageName.parse("mysql:8.4.5"))
         container!!.start()
@@ -103,6 +143,18 @@ class BookControllerTest : TestPropertyProvider {
     interface BookClient {
         @Get("/")
         fun list(): List<Book>
+
+        @Get("/{id}")
+        fun get(id: Long): Book
+
+        @Post("/")
+        fun create(@Body book: Book): Book
+
+        @Put("/{id}")
+        fun update(id: Long, @Body book: Book): Book
+
+        @Delete("/{id}")
+        fun delete(id: Long)
     }
 
 }

@@ -1,9 +1,10 @@
 from typing import Annotated
 
+from jakarta.transaction import Transactional
 from jakarta.validation import Valid
 from jakarta.validation.constraints import NotNull
 from micronaut.http import HttpResponse
-from micronaut.http.annotation import Controller, Delete, Get, Post, Put
+from micronaut.http.annotation import Body, Controller, Delete, Get, Post, Put
 from reactor.core.publisher import Flux, Mono
 
 from example.Book import Book
@@ -18,7 +19,8 @@ class BookController:
 
     # tag::create[]
     @Post("/")
-    def create(self, book: Annotated[Book, Valid]) -> Mono[Book]:
+    @Transactional  # the repository saves only within a transaction
+    def create(self, book: Annotated[Book, Body, Valid]) -> Mono[Book]:
         return Mono.from_(self.book_repository.save(book))
     # end::create[]
 
@@ -34,7 +36,8 @@ class BookController:
 
     # tag::update[]
     @Put("/{id}")
-    def update(self, id: Annotated[int, NotNull], book: Annotated[Book, Valid]) -> Mono[Book]:
+    def update(self, id: Annotated[int, NotNull], book: Annotated[Book, Body, Valid]) -> Mono[Book]:
+        book.id = id  # update the book of the path, whatever the ID in the body
         return Mono.from_(self.book_repository.update(book))
     # end::update[]
 

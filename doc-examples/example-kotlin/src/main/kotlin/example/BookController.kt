@@ -4,14 +4,16 @@ import io.micronaut.http.HttpResponse
 import io.micronaut.http.annotation.*
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
+import jakarta.transaction.Transactional
 import jakarta.validation.Valid
 import jakarta.validation.constraints.NotNull
 
 @Controller("/books")
-class BookController(private val bookRepository: BookRepository) {
+open class BookController(private val bookRepository: BookRepository) {
     // tag::create[]
     @Post("/")
-    fun create(book: @Valid Book): Mono<Book> {
+    @Transactional // the repository saves only within a transaction
+    open fun create(@Body book: @Valid Book): Mono<Book> {
         return Mono.from(bookRepository.save(book))
     }
     // end::create[]
@@ -30,7 +32,8 @@ class BookController(private val bookRepository: BookRepository) {
 
     // tag::update[]
     @Put("/{id}")
-    fun update(id: Long, book: @Valid Book): Mono<Book> {
+    fun update(id: Long, @Body book: @Valid Book): Mono<Book> {
+        book.id = id // update the book of the path, whatever the ID in the body
         return Mono.from(bookRepository.update(book))
     }
     // end::update[]
