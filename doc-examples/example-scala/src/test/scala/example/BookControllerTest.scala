@@ -1,7 +1,11 @@
 package example
 
 import io.micronaut.data.r2dbc.operations.R2dbcOperations
+import io.micronaut.http.annotation.Body
+import io.micronaut.http.annotation.Delete
 import io.micronaut.http.annotation.Get
+import io.micronaut.http.annotation.Post
+import io.micronaut.http.annotation.Put
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import io.micronaut.test.support.TestPropertyProvider
@@ -73,8 +77,37 @@ class BookControllerTest extends TestPropertyProvider:
     assertEquals(5, bookClient.list().size)
 
   @Test
-  def testListBooksMicronautData(): Unit =
-    assertEquals(5, bookClient.list().size)
+  def testGetBook(): Unit =
+    val id = bookNamed("Along Came a Spider").id
+    val book = bookClient.get(id)
+
+    assertEquals("Along Came a Spider", book.title)
+    assertEquals("James Patterson", book.author.name)
+
+  @Test
+  def testCreateBook(): Unit =
+    val author = bookNamed("The Stand").author
+
+    val created = bookClient.create(Book("Misery", 420, author))
+    try assertEquals(Book("Misery", 420, author, created.id), bookClient.get(created.id))
+    finally bookClient.delete(created.id)
+
+  @Test
+  def testUpdateChangesTheBookOfThePath(): Unit =
+    val book = bookNamed("Jurassic Park")
+    val other = bookNamed("Disclosure")
+
+    // the ID in the body is that of another book
+    bookClient.update(book.id, book.copy(pages = 448, id = other.id))
+    try
+      assertEquals(book.copy(pages = 448), bookClient.get(book.id))
+      assertEquals(other, bookClient.get(other.id))
+    finally
+      bookClient.update(book.id, book)
+      bookClient.update(other.id, other)
+
+  private def bookNamed(title: String): Book =
+    bookClient.list().find(_.title == title).get
 
   @Test
   def testGetAuthor(): Unit =
@@ -105,6 +138,18 @@ trait BookClient:
 
   @Get("/")
   def list(): List[Book]
+
+  @Get("/{id}")
+  def get(id: Long): Book
+
+  @Post("/")
+  def create(@Body book: Book): Book
+
+  @Put("/{id}")
+  def update(id: Long, @Body book: Book): Book
+
+  @Delete("/{id}")
+  def delete(id: Long): Unit
 
 @Client("/authors")
 trait AuthorClient:
