@@ -51,10 +51,16 @@ class R2dbcPoolRestartRetentionTest {
     Path project;
 
     @BeforeAll
-    static void initializeH2() throws ClassNotFoundException {
+    static void initializeClassesThatKeepAnException() throws ClassNotFoundException {
         // H2 preallocates an exception as it initializes TraceObject, whose stack trace would otherwise hold the
         // frames of the first generation that opens a connection, and with them its classes
-        Class.forName("org.h2.message.TraceObject", true, R2dbcPoolRestartRetentionTest.class.getClassLoader());
+        ClassLoader classLoader = R2dbcPoolRestartRetentionTest.class.getClassLoader();
+        Class.forName("org.h2.message.TraceObject", true, classLoader);
+        // these definitions of Micronaut Validation keep the error of their missing HTTP dependency, whose stack trace
+        // would likewise hold the first generation, depending on the thread that initializes them. Remove once the
+        // build uses a core release with https://github.com/micronaut-projects/micronaut-core/pull/14875
+        Class.forName("io.micronaut.validation.exceptions.$ConstraintExceptionHandler$Definition", true, classLoader);
+        Class.forName("io.micronaut.validation.validator.messages.$HttpInterpolatorLocaleResolver$Definition", true, classLoader);
     }
 
     @Test
