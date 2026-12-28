@@ -1,4 +1,5 @@
 [versions]
+graal-sdk = "25.6.5.1"
 micronaut = "5.3.3"
 micronaut-platform = "5.2.6"
 micronaut-docs = "3.0.0"
@@ -34,6 +35,7 @@ micronaut-gradle-plugin = "5.1.0"
 micronaut-test-resources = "4.3.1"
 
 [libraries]
+graal-sdk = { module = "org.graalvm.sdk:graal-sdk", version.ref = "graal-sdk" }
 # Core
 micronaut-core = { module = 'io.micronaut:micronaut-core-bom', version.ref = 'micronaut' }
 
