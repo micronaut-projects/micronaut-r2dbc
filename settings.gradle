@@ -1,3 +1,14 @@
+pluginManagement {
+    repositories {
+        maven {
+            name = providers.gradleProperty('mavenCentralMirrorName').get()
+            url = uri(providers.gradleProperty('mavenCentralMirrorUrl').get())
+        }
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+
 plugins {
     id 'io.micronaut.build.shared.settings' version '8.4.0'
 }
@@ -41,4 +52,3 @@ include 'test-graalvm:oracle'
 include 'test-graalvm:postgres'
 include 'test-graalvm:common'
 include 'test-graalvm:common-tests'
-
