@@ -4,7 +4,7 @@ plugins {
 
 configurations.all {
     resolutionStrategy {
-        force 'org.graalvm.sdk:graal-sdk:25.5.5.0.3'
+        force libs.graal.sdk
     }
 }
 
