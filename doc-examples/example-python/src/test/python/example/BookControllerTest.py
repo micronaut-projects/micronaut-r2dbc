@@ -2,7 +2,7 @@ from typing import Annotated
 
 from jakarta.inject import Inject
 from micronaut.data.r2dbc.operations import R2dbcOperations
-from micronaut.http.annotation import Get
+from micronaut.http.annotation import Body, Get, Post, Put
 from micronaut.http.client.annotation import Client
 from micronaut.test.extensions.junit5.annotation import MicronautTest
 from org.junit.jupiter.api import AfterEach, BeforeEach, Test
@@ -18,6 +18,15 @@ from example.BookRepository import BookRepository
 class BookClient:
     @Get("/")
     def list(self) -> list[Book]: ...
+
+    @Get("/{id}")
+    def get(self, id: int) -> Book: ...
+
+    @Post("/")
+    def create(self, book: Annotated[Book, Body]) -> Book: ...
+
+    @Put("/{id}")
+    def update(self, id: int, book: Annotated[Book, Body]) -> Book: ...
 
 
 # The MySQL container properties are supplied by example.support.MySqlTestConfigurer for the "mysql" environment
@@ -72,3 +81,27 @@ class BookControllerTest:
     def test_list_books_micronaut_data(self):
         books = self.bookClient.list()
         assert len(books) == 5
+
+    @Test
+    def test_create_book(self):
+        author = self._book_named("The Stand").author
+
+        created = self.bookClient.create(Book("Misery", 420, author))
+        found = self.bookClient.get(created.id)
+        assert found.title == "Misery"
+        assert found.pages == 420
+        assert found.author.name == "Stephen King"
+
+    @Test
+    def test_update_changes_the_book_of_the_path(self):
+        book = self._book_named("Jurassic Park")
+        other = self._book_named("Disclosure")
+
+        # the ID in the body is that of another book
+        self.bookClient.update(book.id, Book("Jurassic Park", 448, book.author, other.id))
+        assert self.bookClient.get(book.id).pages == 448
+        assert self.bookClient.get(other.id).title == "Disclosure"
+        assert self.bookClient.get(other.id).pages == 400
+
+    def _book_named(self, title: str) -> Book:
+        return [book for book in self.bookClient.list() if book.title == title][0]

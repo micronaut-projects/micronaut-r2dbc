@@ -5,6 +5,7 @@ import io.micronaut.http.annotation.*
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 
+import jakarta.transaction.Transactional
 import jakarta.validation.Valid
 import jakarta.validation.constraints.NotNull
 
@@ -18,7 +19,8 @@ class BookController {
 
      // tag::create[]
     @Post("/")
-    Mono<Book> create(@Valid Book book) {
+    @Transactional // the repository saves only within a transaction
+    Mono<Book> create(@Body @Valid Book book) {
         return Mono.from(bookRepository.save(book))
     }
     // end::create[]
@@ -37,7 +39,8 @@ class BookController {
 
     // tag::update[]
     @Put("/{id}")
-    Mono<Book> update(@NotNull Long id, @Valid Book book) {
+    Mono<Book> update(@NotNull Long id, @Body @Valid Book book) {
+        book.id = id // update the book of the path, whatever the ID in the body
         return Mono.from(bookRepository.update(book))
     }
     // end::update[]
