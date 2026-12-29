@@ -1,0 +1,40 @@
+plugins {
+    id "io.micronaut.build.internal.r2dbc-dependencies"
+    id "io.micronaut.build.internal.java-base"
+    id "io.micronaut.build.internal.typescript"
+}
+
+dependencies {
+    typescriptCompiler platform(mnData.micronaut.data.bom)
+    typescriptCompiler mnData.micronaut.data.processor
+    typescriptCompiler mnSerde.micronaut.serde.processor
+
+    // The Java helper in src/test/java is processed by javac
+    testAnnotationProcessor mn.micronaut.inject.java
+
+    implementation "io.micronaut:micronaut-context-typescript"
+    implementation projects.micronautR2dbcCore
+    implementation(mnData.micronaut.data.r2dbc) {
+        exclude module: 'micronaut-r2dbc-core'
+    }
+    implementation mnFlyway.micronaut.flyway
+    implementation mnSql.micronaut.jdbc.hikari
+    implementation mnSerde.micronaut.serde.jackson
+    implementation mn.micronaut.http.server.netty
+
+    runtimeOnly libs.managed.r2dbc.mysql
+    runtimeOnly mnSql.mysql.connector.j
+    runtimeOnly mnFlyway.flyway.mysql
+    runtimeOnly mn.snakeyaml
+
+    testImplementation mn.micronaut.http.client
+    testImplementation mnTestResources.testcontainers.mysql
+    testImplementation mnTest.micronaut.test.junit5
+    testRuntimeOnly mnLogging.logback.classic
+    testRuntimeOnly mnTest.junit.jupiter.engine
+    testRuntimeOnly mnTest.junit.platform.launcher
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+}

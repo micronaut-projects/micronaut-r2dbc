@@ -72,6 +72,9 @@ snippet::example.AuthorRepository[project-base="doc-examples/example", source="m
 <1> The ann:data.r2dbc.annotation.R2dbcRepository[] annotation can be used to specify the datasource and dialect
 <2> You can override methods from the super interface to specialize the default rs:Publisher[] return type with a concrete implementation
 
+[.lang-typescript]
+NOTE: In TypeScript the repository is an abstract class, which can have an annotation. The interface of the same name gives it the methods of `ReactiveStreamsCrudRepository`.
+
 You can now inject this interface into controllers and use it to perform R2DBC queries:
 
 snippet::example.AuthorController[project-base="doc-examples/example", source="main", indent="0"]
